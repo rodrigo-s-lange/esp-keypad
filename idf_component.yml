@@ -1,0 +1,3 @@
+version: "0.1.0"
+description: "Lightweight matrix keypad driver for ESP-IDF"
+license: "MIT"
