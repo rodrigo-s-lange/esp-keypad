@@ -40,7 +40,7 @@ esp_keypad_config_t cfg = {
     .callback = on_key,
 };
 
-ESP_ERROR_CHECK(esp_keypad_init());
+ESP_ERROR_CHECK(esp_keypad_init(false, false));
 ESP_ERROR_CHECK(esp_keypad_create(&cfg, &keypad));
 ```
 
@@ -55,7 +55,6 @@ esp_keypad_event_t event = esp_keypad_get_last_event(keypad);
 
 ```c
 char seq[ESP_KEYPAD_BUFFER_SIZE + 1];
-
 ESP_ERROR_CHECK(esp_keypad_get_sequence(keypad, seq, sizeof(seq)));
 ```
 

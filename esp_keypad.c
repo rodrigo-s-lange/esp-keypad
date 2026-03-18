@@ -31,6 +31,7 @@ struct esp_keypad {
     esp_keypad_event_t last_event;
     esp_keypad_event_cb_t callback;
     void *user_ctx;
+    uint32_t last_scan_ms;
 };
 
 static const char *TAG = "esp_keypad";
@@ -39,6 +40,11 @@ static esp_keypad_t s_keypads[ESP_KEYPAD_MAX_INSTANCES];
 static SemaphoreHandle_t s_mutex = NULL;
 static TaskHandle_t s_task = NULL;
 static bool s_initialized = false;
+static bool s_log_enabled = false;
+static bool s_at_enabled = false;
+
+#define KEYPAD_LOGI(...) do { if (s_log_enabled) ESP_LOGI(TAG, __VA_ARGS__); } while (0)
+#define KEYPAD_LOGW(...) do { if (s_log_enabled) ESP_LOGW(TAG, __VA_ARGS__); } while (0)
 
 static uint32_t _now_ms(void)
 {
@@ -166,14 +172,27 @@ static void _task(void *arg)
 
         if (xSemaphoreTake(s_mutex, portMAX_DELAY) == pdTRUE) {
             uint32_t now_ms = _now_ms();
+            uint32_t next_delay_ms = ESP_KEYPAD_DEFAULT_POLL_MS;
             for (size_t i = 0; i < ESP_KEYPAD_MAX_INSTANCES; i++) {
                 if (s_keypads[i].used) {
-                    _scan_keypad_locked(&s_keypads[i], now_ms);
+                    uint16_t poll_ms = (s_keypads[i].poll_ms != 0U) ? s_keypads[i].poll_ms : ESP_KEYPAD_DEFAULT_POLL_MS;
+                    uint32_t elapsed = now_ms - s_keypads[i].last_scan_ms;
+                    if (s_keypads[i].last_scan_ms == 0U || elapsed >= poll_ms) {
+                        s_keypads[i].last_scan_ms = now_ms;
+                        _scan_keypad_locked(&s_keypads[i], now_ms);
+                        elapsed = 0U;
+                    }
+
+                    uint32_t remaining = (elapsed >= poll_ms) ? 1U : (uint32_t)(poll_ms - elapsed);
+                    if (remaining < next_delay_ms) {
+                        next_delay_ms = remaining;
+                    }
                 }
             }
             xSemaphoreGive(s_mutex);
+            vTaskDelay(pdMS_TO_TICKS(next_delay_ms));
+            continue;
         }
-
         vTaskDelay(pdMS_TO_TICKS(ESP_KEYPAD_DEFAULT_POLL_MS));
     }
 
@@ -192,12 +211,19 @@ const char *esp_keypad_event_to_string(esp_keypad_event_t event)
     }
 }
 
-esp_err_t esp_keypad_init(void)
+esp_err_t esp_keypad_init(bool log_enabled, bool at_enabled)
 {
     if (s_initialized) return ESP_ERR_INVALID_STATE;
 
+    s_log_enabled = log_enabled;
+    s_at_enabled = at_enabled;
+
     s_mutex = xSemaphoreCreateMutex();
-    if (s_mutex == NULL) return ESP_ERR_NO_MEM;
+    if (s_mutex == NULL) {
+        s_log_enabled = false;
+        s_at_enabled = false;
+        return ESP_ERR_NO_MEM;
+    }
 
     memset(s_keypads, 0, sizeof(s_keypads));
     s_initialized = true;
@@ -207,10 +233,15 @@ esp_err_t esp_keypad_init(void)
         s_initialized = false;
         vSemaphoreDelete(s_mutex);
         s_mutex = NULL;
+        s_log_enabled = false;
+        s_at_enabled = false;
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "initialized");
+    if (s_at_enabled) {
+        KEYPAD_LOGW("AT integration requested but not implemented yet");
+    }
+    KEYPAD_LOGI("initialized (AT=%s)", s_at_enabled ? "reserved" : "off");
     return ESP_OK;
 }
 
@@ -234,6 +265,9 @@ esp_err_t esp_keypad_deinit(void)
         s_mutex = NULL;
     }
     memset(s_keypads, 0, sizeof(s_keypads));
+    KEYPAD_LOGI("deinitialized");
+    s_log_enabled = false;
+    s_at_enabled = false;
     return ESP_OK;
 }
 
@@ -279,11 +313,17 @@ esp_err_t esp_keypad_create(const esp_keypad_config_t *config, esp_keypad_t **ou
         keypad->debounce_ms = (config->debounce_ms != 0U) ? config->debounce_ms : ESP_KEYPAD_DEFAULT_DEBOUNCE_MS;
         keypad->callback = config->callback;
         keypad->user_ctx = config->user_ctx;
+        keypad->last_scan_ms = 0U;
         memcpy(keypad->row_pins, config->row_pins, config->rows);
         memcpy(keypad->col_pins, config->col_pins, config->cols);
         memcpy(keypad->keymap, config->keymap, (size_t)(config->rows * config->cols));
         keypad->last_event = ESP_KEYPAD_EVENT_NONE;
         *out_keypad = keypad;
+        KEYPAD_LOGI("created rows=%u cols=%u poll=%u debounce=%u",
+                    (unsigned)keypad->rows,
+                    (unsigned)keypad->cols,
+                    (unsigned)keypad->poll_ms,
+                    (unsigned)keypad->debounce_ms);
         xSemaphoreGive(s_mutex);
         return ESP_OK;
     }
@@ -298,6 +338,7 @@ esp_err_t esp_keypad_delete(esp_keypad_t *keypad)
     if (keypad == NULL) return ESP_ERR_INVALID_ARG;
 
     if (xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) return ESP_ERR_TIMEOUT;
+    KEYPAD_LOGI("deleted keypad rows=%u cols=%u", (unsigned)keypad->rows, (unsigned)keypad->cols);
     memset(keypad, 0, sizeof(*keypad));
     xSemaphoreGive(s_mutex);
     return ESP_OK;
@@ -309,6 +350,7 @@ esp_err_t esp_keypad_set_callback(esp_keypad_t *keypad, esp_keypad_event_cb_t ca
     if (xSemaphoreTake(s_mutex, portMAX_DELAY) != pdTRUE) return ESP_ERR_TIMEOUT;
     keypad->callback = callback;
     keypad->user_ctx = user_ctx;
+    KEYPAD_LOGI("set callback rows=%u cols=%u", (unsigned)keypad->rows, (unsigned)keypad->cols);
     xSemaphoreGive(s_mutex);
     return ESP_OK;
 }

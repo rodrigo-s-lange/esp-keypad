@@ -44,7 +44,13 @@ typedef struct {
     void *user_ctx;
 } esp_keypad_config_t;
 
-esp_err_t esp_keypad_init(void);
+/**
+ * @brief Initialize esp_keypad component.
+ *
+ * @param log_enabled Enable internal component logs.
+ * @param at_enabled  Reserved for future AT integration. Currently ignored.
+ */
+esp_err_t esp_keypad_init(bool log_enabled, bool at_enabled);
 esp_err_t esp_keypad_deinit(void);
 bool esp_keypad_is_initialized(void);
 
